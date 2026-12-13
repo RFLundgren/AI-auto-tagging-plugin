@@ -131,6 +131,19 @@ If the button doesn't appear at all: the plugin needs to be **enabled** (not jus
 run - and if it's still missing after that, your Navidrome instance may be on a version of `navidrome-experimental`
 from before this feature existed; update it.
 
+## Starting a scan now
+
+**Classify Now**, in the same **Actions** section, runs the same library scan as the scheduled `cron` run, without
+waiting for it or editing `cron`: it finds tracks with no AI tags and queues them for classification, up to **Max
+Tracks Per Run**, continuing from where the last scan stopped. The button returns straight away ("Scan started in
+the background...") and the scan runs in the background; watch the server logs for
+`AI Auto-Tagging: scan complete - N track(s) scanned, M enqueued`, then `classified X track(s), wrote Y tag(s)`
+lines as batches finish. Pressing it while a scan is already running (for example during the nightly run) does
+nothing harmful: the second scan sees the first and skips itself.
+
+If a batch fails all its retries, the log shows `AI Auto-Tagging: giving up on a batch of N track(s)...`. Those
+tracks stay untagged until the scan next wraps around the library and reaches them again.
+
 ## Clearing or re-running classification
 
 Two more buttons live in the same **Actions** section as Test Model, for when you want to start over rather than
@@ -142,7 +155,7 @@ just fill in the gaps:
 - **Force Retag All (Overwrite)** — does the same removal, then resets the scan so every track is treated as
   untagged again. **This does not reclassify instantly** - it just means the next scheduled scan (whenever your
   `cron` next fires) will pick up your entire library from scratch, at full AI provider cost. If you want it to
-  happen sooner, temporarily set `cron` to something that fires soon, then set it back afterward.
+  happen sooner, press **Classify Now** (see above) - each press scans up to Max Tracks Per Run.
 
 Both buttons return immediately with an in-progress message ("Started removing AI tags in the background...") -
 the actual removal runs as a background task, the same way scheduled scans do, so a large library doesn't tie up

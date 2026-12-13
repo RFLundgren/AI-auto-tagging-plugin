@@ -27,10 +27,19 @@ import (
 
 const (
 	scanScheduleID = "ai-auto-tagging-scan"
-	classifyQueue  = "ai-auto-tagging-classify"
-	cleanupQueue   = "ai-auto-tagging-cleanup"
-	offsetKey      = "scan:offset"
-	searchPageSize = 100
+	// scanNowScheduleID is the one-time schedule the Classify Now action
+	// creates, so the scan runs in a scheduler callback rather than inside
+	// the (synchronous) action request.
+	scanNowScheduleID = "ai-auto-tagging-scan-now"
+	// scanRunningKey marks a scan in progress so a Classify Now click during
+	// the nightly run (or vice versa) doesn't start a second, overlapping
+	// scan. Stored with a TTL so a crashed scan can't block future runs.
+	scanRunningKey        = "scan:running"
+	scanRunningTTLSeconds = 2 * 60 * 60
+	classifyQueue         = "ai-auto-tagging-classify"
+	cleanupQueue          = "ai-auto-tagging-cleanup"
+	offsetKey             = "scan:offset"
+	searchPageSize        = 100
 
 	defaultCron        = "0 3 * * *"
 	defaultLibUser     = "admin"
@@ -39,6 +48,7 @@ const (
 	defaultProvider    = "anthropic"
 	defaultModel       = "claude-haiku-4-5"
 	defaultConcurrency = 2
+	classifyMaxRetries = 3
 
 	// cleanupConcurrency is not user-configurable like classifyConcurrency -
 	// removeUserTag.view calls are cheap, local, and not subject to any AI
@@ -54,6 +64,7 @@ const (
 	actionTestModel       = "testModel"
 	actionRemoveAllAITags = "removeAllAiTags"
 	actionForceRetagAll   = "forceRetagAll"
+	actionClassifyNow     = "classifyNow"
 )
 
 // cleanupMode distinguishes the two bulk actions - both remove every AI tag,
@@ -92,7 +103,7 @@ func (p *plugin) OnInit() error {
 	// classifyConcurrency config field's description for tuning guidance.
 	concurrency := configInt("classifyConcurrency", defaultConcurrency)
 	if err := host.TaskCreateQueue(classifyQueue, host.QueueConfig{
-		Concurrency: int32(concurrency), MaxRetries: 3, BackoffMs: 60_000,
+		Concurrency: int32(concurrency), MaxRetries: classifyMaxRetries, BackoffMs: 60_000,
 	}); err != nil {
 		// Benign if the queue already exists from a prior load.
 		pdk.Log(pdk.LogDebug, fmt.Sprintf("AI Auto-Tagging: task queue not (re)created: %v", err))
@@ -116,17 +127,39 @@ func (p *plugin) OnInit() error {
 }
 
 func (p *plugin) OnCallback(req scheduler.SchedulerCallbackRequest) error {
-	if req.ScheduleID != scanScheduleID {
+	switch req.ScheduleID {
+	case scanScheduleID, scanNowScheduleID:
+		return runScan()
+	default:
 		return nil
 	}
-	return runScan()
 }
 
 func (p *plugin) OnTaskExecute(req taskworker.TaskExecuteRequest) (string, error) {
 	if req.QueueName == cleanupQueue {
 		return executeCleanup(req.Payload)
 	}
-	return executeClassifyBatch(req.Payload)
+	result, err := executeClassifyBatch(req.Payload)
+	if err != nil && req.Attempt > classifyMaxRetries {
+		// Last attempt: the queue drops this batch now, and runScan has
+		// already moved its offset past these tracks, so they stay untagged
+		// until the scan next wraps around the library. Log it at warn level
+		// so those gaps are easy to spot.
+		pdk.Log(pdk.LogWarn, fmt.Sprintf(
+			"AI Auto-Tagging: giving up on a batch of %d track(s) after %d attempts - they will be retried when the scan next wraps around the library: %v",
+			batchSize(req.Payload), req.Attempt, err))
+	}
+	return result, err
+}
+
+// batchSize returns how many tracks a classify payload holds (0 if it can't
+// be decoded), for logging.
+func batchSize(payload []byte) int {
+	var batch classifyBatch
+	if err := json.Unmarshal(payload, &batch); err != nil {
+		return 0
+	}
+	return len(batch.Tracks)
 }
 
 func executeClassifyBatch(payload []byte) (string, error) {
@@ -182,9 +215,24 @@ func (p *plugin) OnAction(req action.ActionRequest) (string, error) {
 		return enqueueCleanup(cleanupRemoveOnly)
 	case actionForceRetagAll:
 		return enqueueCleanup(cleanupRetagAll)
+	case actionClassifyNow:
+		return classifyNow()
 	default:
 		return "", fmt.Errorf("unknown action %q", req.Name)
 	}
+}
+
+// classifyNow starts the same scan as the scheduled run, on demand. It does
+// not call runScan itself: actions are synchronous end to end, and a large
+// scan makes thousands of getUserTags calls, which would time out the HTTP
+// request. Instead it schedules a one-time callback a second from now, and
+// OnCallback runs the scan in the background.
+func classifyNow() (string, error) {
+	if _, err := host.SchedulerScheduleOneTime(1, "", scanNowScheduleID); err != nil {
+		return "", fmt.Errorf("scheduling scan: %w", err)
+	}
+	return "Scan started in the background - check server logs for progress " +
+		"(\"AI Auto-Tagging: scan complete...\").", nil
 }
 
 // testModel makes one minimal classification call against the configured
@@ -375,6 +423,33 @@ type subsonicEnvelope struct {
 // skips tracks that already carry a user tag (best-effort - see alreadyTagged),
 // and enqueues the rest in batches for later classification.
 func runScan() error {
+	running, err := scanAlreadyRunning()
+	if err != nil {
+		return fmt.Errorf("checking for a running scan: %w", err)
+	}
+	if running {
+		pdk.Log(pdk.LogInfo, "AI Auto-Tagging: a scan is already running - skipping this one")
+		return nil
+	}
+	if err := host.KVStoreSetWithTTL(scanRunningKey, []byte("1"), scanRunningTTLSeconds); err != nil {
+		return fmt.Errorf("marking scan as running: %w", err)
+	}
+	defer func() {
+		if err := host.KVStoreDelete(scanRunningKey); err != nil {
+			pdk.Log(pdk.LogWarn, fmt.Sprintf("AI Auto-Tagging: clearing scan-running flag: %v", err))
+		}
+	}()
+	return scanLibrary()
+}
+
+func scanAlreadyRunning() (bool, error) {
+	_, exists, err := host.KVStoreGet(scanRunningKey)
+	return exists, err
+}
+
+// scanLibrary does the actual work of runScan, once runScan has made sure no
+// other scan is in progress.
+func scanLibrary() error {
 	libUser := configString("libraryUser", defaultLibUser)
 	batchSize := int(configInt("batchSize", defaultBatchSize))
 	maxTracks := int(configInt("maxTracksPerRun", defaultMaxPerScan))

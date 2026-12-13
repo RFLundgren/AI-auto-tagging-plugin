@@ -256,6 +256,15 @@ playlists from this plugin's tags instead of its own audio analysis.
   not solved for, since it requires deliberately mimicking this plugin's own naming convention. No
   `navidrome-experimental` changes needed; fully contained in this repo. Unit-tested (queue dispatch, both cleanup
   modes, error propagation) and TinyGo-built/live-verified locally.
+- ✅ **"Classify Now" action** — done (v0.2.3). A config-page button that starts the same scan as the cron run, on
+  demand. For the same reason as the cleanup actions (actions are synchronous end to end, and a scan makes one
+  `getUserTags` call per track), `OnAction` doesn't call `runScan` inline: it schedules a one-time scheduler
+  callback (`ai-auto-tagging-scan-now`, 1s delay) and `OnCallback` runs `runScan` for both that ID and the cron's.
+  `runScan` sets a `scan:running` kvstore flag (2h TTL, so a crash can't wedge it) and skips if it is already set,
+  so a click during the nightly run doesn't start an overlapping scan. A classify batch that fails its last retry
+  now logs a warning with its track count, since `runScan` has already advanced the offset past those tracks.
+  The manifest now also declares `permissions.taskqueue.maxConcurrency: 10` (classify 2 + cleanup 8); without it
+  Navidrome's default budget of 1 clamps the classify queue to 1 and refuses to create the cleanup queue.
 - **AI Tags vs. My Tags as genuinely separate concepts** — today's split between AI-written and user-written
   tags is just a naming convention (the `genre:`/`mood:`/`language:` prefix), not a structural one; both live in
   the same `media_file_tag` rows for whichever account is authenticated. A real separation needs a `source`/
