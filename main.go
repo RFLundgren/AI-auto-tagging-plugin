@@ -147,7 +147,7 @@ func executeClassifyBatch(payload []byte) (string, error) {
 	categories := configTagCategories()
 	libUser := configString("libraryUser", defaultLibUser)
 
-	c, err := newClassifier(providerName, apiKey, model)
+	c, err := newClassifier(providerName, apiKey, model, requestTimeoutMs())
 	if err != nil {
 		return "", err
 	}
@@ -200,7 +200,7 @@ func testModel() (string, error) {
 	model := configString("model", defaultModel)
 	categories := configTagCategories()
 
-	c, err := newClassifier(providerName, apiKey, model)
+	c, err := newClassifier(providerName, apiKey, model, requestTimeoutMs())
 	if err != nil {
 		return "", err
 	}
@@ -512,6 +512,20 @@ func configString(key, def string) string {
 		return v
 	}
 	return def
+}
+
+// requestTimeoutMs reads the requestTimeoutSeconds setting (falling back to
+// defaultRequestTimeoutSeconds when unset or non-positive) as milliseconds for
+// the provider HTTP call.
+func requestTimeoutMs() int32 {
+	secs := configInt("requestTimeoutSeconds", defaultRequestTimeoutSeconds)
+	if secs <= 0 {
+		secs = defaultRequestTimeoutSeconds
+	}
+	if secs > 600 {
+		secs = 600
+	}
+	return int32(secs * 1000)
 }
 
 func configInt(key string, def int64) int64 {

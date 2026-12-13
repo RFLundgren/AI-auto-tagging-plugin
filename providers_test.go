@@ -9,13 +9,13 @@ import (
 )
 
 func TestNewClassifier_UnknownProvider(t *testing.T) {
-	_, err := newClassifier("bogus", "key", "model")
+	_, err := newClassifier("bogus", "key", "model", 1000)
 	require.Error(t, err)
 }
 
 func TestNewClassifier_KnownProviders(t *testing.T) {
 	for _, name := range []string{"anthropic", "openai", "gemini"} {
-		c, err := newClassifier(name, "key", "model")
+		c, err := newClassifier(name, "key", "model", 1000)
 		require.NoError(t, err)
 		require.NotNil(t, c)
 	}

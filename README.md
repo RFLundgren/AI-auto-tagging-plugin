@@ -278,6 +278,7 @@ Set via Navidrome's Admin → Plugins → AI Auto-Tagging → Config, after inst
 | `batchSize` | Tracks per classification API call |
 | `maxTracksPerRun` | Ceiling on how many tracks are scanned per scheduled run |
 | `classifyConcurrency` | How many classification requests run in parallel (default `2`, sized for free-tier rate limits). Raise this on a paid provider account/tier — see **Speeding up classification on a paid account** above |
+| `requestTimeoutSeconds` | How long to wait for the AI provider to answer one batch before it counts as failed and is retried (default `120`, range 10–600). Raise it if the logs show timeouts on large batches or with models that think before answering |
 
 The plugin also needs the **Users Permission** grant (Admin → Plugins → AI Auto-Tagging) for whichever user matches
 `libraryUser`, since it authenticates its Subsonic calls as that account.
