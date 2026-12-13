@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/navidrome/navidrome/plugins/pdk/go/action"
@@ -40,6 +41,13 @@ func resetMocks() {
 	// Classifying and Test Model read requestTimeoutSeconds - default to
 	// "unset" (= defaultRequestTimeoutSeconds).
 	host.ConfigMock.On("GetInt", "requestTimeoutSeconds").Return(int64(0), false).Maybe()
+
+	// runScan checks and sets a "scan running" flag around every scan -
+	// default to "no scan running" so scan tests only need to set up the
+	// scan itself.
+	host.KVStoreMock.On("Get", scanRunningKey).Return([]byte{}, false, nil).Maybe()
+	host.KVStoreMock.On("SetWithTTL", scanRunningKey, []byte("1"), int64(scanRunningTTLSeconds)).Return(nil).Maybe()
+	host.KVStoreMock.On("Delete", scanRunningKey).Return(nil).Maybe()
 }
 
 func TestOnInit_CreatesQueueAndSchedulesScan(t *testing.T) {
@@ -397,5 +405,113 @@ func TestRequestTimeoutMs(t *testing.T) {
 			host.ConfigMock.On("GetInt", "requestTimeoutSeconds").Return(tc.value, tc.set).Once()
 			require.Equal(t, tc.want, requestTimeoutMs())
 		})
+	}
+}
+
+func TestOnAction_ClassifyNow_SchedulesOneTimeScan(t *testing.T) {
+	resetMocks()
+
+	host.SchedulerMock.On("ScheduleOneTime", int32(1), "", scanNowScheduleID).
+		Return(scanNowScheduleID, nil).Once()
+
+	result, err := (&plugin{}).OnAction(action.ActionRequest{Name: actionClassifyNow})
+
+	require.NoError(t, err)
+	require.Contains(t, result, "background")
+	host.SchedulerMock.AssertExpectations(t)
+	// The scan itself must not run inside the action request.
+	host.SubsonicAPIMock.AssertNotCalled(t, "Call", mock.Anything)
+	host.TaskMock.AssertNotCalled(t, "Enqueue", mock.Anything, mock.Anything)
+}
+
+func TestOnAction_ClassifyNow_PropagatesScheduleError(t *testing.T) {
+	resetMocks()
+
+	host.SchedulerMock.On("ScheduleOneTime", int32(1), "", scanNowScheduleID).
+		Return("", errors.New("scheduler unavailable")).Once()
+
+	_, err := (&plugin{}).OnAction(action.ActionRequest{Name: actionClassifyNow})
+
+	require.ErrorContains(t, err, "scheduler unavailable")
+}
+
+// expectEmptyScan sets up a scan over an empty library: one search3 call that
+// returns no songs, then the offset reset to 0.
+func expectEmptyScan() {
+	host.ConfigMock.On("Get", "libraryUser").Return("admin", true).Once()
+	host.ConfigMock.On("GetInt", "batchSize").Return(int64(50), true).Once()
+	host.ConfigMock.On("GetInt", "maxTracksPerRun").Return(int64(100), true).Once()
+	host.KVStoreMock.On("Get", offsetKey).Return([]byte{}, false, nil).Once()
+	host.SubsonicAPIMock.On("Call", "search3?query=&songCount=100&songOffset=0&artistCount=0&albumCount=0&u=admin").
+		Return(`{"subsonic-response":{"searchResult3":{"song":[]}}}`, nil).Once()
+	host.KVStoreMock.On("Set", offsetKey, []byte("0")).Return(nil).Once()
+}
+
+func TestOnCallback_RunsScanForBothScheduleIDs(t *testing.T) {
+	for _, id := range []string{scanScheduleID, scanNowScheduleID} {
+		t.Run(id, func(t *testing.T) {
+			resetMocks()
+			expectEmptyScan()
+
+			err := (&plugin{}).OnCallback(scheduler.SchedulerCallbackRequest{ScheduleID: id})
+
+			require.NoError(t, err)
+			host.SubsonicAPIMock.AssertExpectations(t)
+			host.KVStoreMock.AssertCalled(t, "SetWithTTL", scanRunningKey, []byte("1"), int64(scanRunningTTLSeconds))
+			host.KVStoreMock.AssertCalled(t, "Delete", scanRunningKey)
+		})
+	}
+}
+
+func TestRunScan_SkipsWhenAnotherScanIsRunning(t *testing.T) {
+	resetMocks()
+	host.KVStoreMock.ExpectedCalls = nil
+	host.KVStoreMock.On("Get", scanRunningKey).Return([]byte("1"), true, nil).Once()
+
+	err := (&plugin{}).OnCallback(scheduler.SchedulerCallbackRequest{ScheduleID: scanNowScheduleID})
+
+	require.NoError(t, err)
+	host.SubsonicAPIMock.AssertNotCalled(t, "Call", mock.Anything)
+	host.KVStoreMock.AssertNotCalled(t, "SetWithTTL", mock.Anything, mock.Anything, mock.Anything)
+	host.KVStoreMock.AssertNotCalled(t, "Delete", mock.Anything)
+}
+
+func TestRunScan_ClearsRunningFlagWhenScanFails(t *testing.T) {
+	resetMocks()
+	host.ConfigMock.On("Get", "libraryUser").Return("admin", true).Once()
+	host.ConfigMock.On("GetInt", "batchSize").Return(int64(50), true).Once()
+	host.ConfigMock.On("GetInt", "maxTracksPerRun").Return(int64(100), true).Once()
+	host.KVStoreMock.On("Get", offsetKey).Return([]byte{}, false, nil).Once()
+	host.SubsonicAPIMock.On("Call", mock.Anything).Return("", errors.New("subsonic down")).Once()
+
+	err := runScan()
+
+	require.Error(t, err)
+	host.KVStoreMock.AssertCalled(t, "Delete", scanRunningKey)
+}
+
+func TestOnTaskExecute_LogsWarningWhenBatchFailsLastAttempt(t *testing.T) {
+	payload, _ := json.Marshal(classifyBatch{Tracks: []trackInfo{{ID: "t1"}, {ID: "t2"}}})
+	for _, tc := range []struct {
+		attempt int32
+		warns   bool
+	}{{classifyMaxRetries, false}, {classifyMaxRetries + 1, true}} {
+		resetMocks()
+		host.ConfigMock.On("Get", "provider").Return("", false).Maybe()
+		host.ConfigMock.On("Get", "apiKey").Return("", false).Once()
+
+		_, err := (&plugin{}).OnTaskExecute(taskworker.TaskExecuteRequest{
+			QueueName: classifyQueue, Payload: payload, Attempt: tc.attempt,
+		})
+
+		require.Error(t, err)
+		givingUp := mock.MatchedBy(func(msg string) bool {
+			return strings.Contains(msg, "giving up on a batch of 2 track(s)")
+		})
+		if tc.warns {
+			pdk.PDKMock.AssertCalled(t, "Log", pdk.LogWarn, givingUp)
+		} else {
+			pdk.PDKMock.AssertNotCalled(t, "Log", pdk.LogWarn, givingUp)
+		}
 	}
 }
