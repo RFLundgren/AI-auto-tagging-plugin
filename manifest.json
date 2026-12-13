@@ -1,7 +1,7 @@
 {
   "name": "AI Auto-Tagging",
   "author": "RFLundgren",
-  "version": "0.2.0",
+  "version": "0.2.2",
   "description": "Auto-classifies tracks (genre, mood, language, etc.) using an AI provider so the library becomes filterable by AI-suggested tags",
   "website": "https://github.com/RFLundgren/AI-Auto-Tagging-Plugin",
   "actions": [
@@ -124,6 +124,14 @@
           "default": 2,
           "minimum": 1,
           "maximum": 20
+        },
+        "requestTimeoutSeconds": {
+          "type": "integer",
+          "title": "Request Timeout (seconds)",
+          "description": "How long to wait for the AI provider to answer one batch before giving up and retrying. Default (120) leaves room for a full batch on models that think before answering (e.g. recent Gemini Flash). Raise it if the logs show timeouts on large batches; lowering Batch Size also helps.",
+          "default": 120,
+          "minimum": 10,
+          "maximum": 600
         }
       }
     },
@@ -189,6 +197,10 @@
             {
               "type": "Control",
               "scope": "#/properties/classifyConcurrency"
+            },
+            {
+              "type": "Control",
+              "scope": "#/properties/requestTimeoutSeconds"
             }
           ]
         }

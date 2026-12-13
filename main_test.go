@@ -36,6 +36,10 @@ func resetMocks() {
 	// to "unset" (= use the built-in default of 2) so tests only need to
 	// override it if they're specifically testing that.
 	host.ConfigMock.On("GetInt", "classifyConcurrency").Return(int64(0), false).Maybe()
+
+	// Classifying and Test Model read requestTimeoutSeconds - default to
+	// "unset" (= defaultRequestTimeoutSeconds).
+	host.ConfigMock.On("GetInt", "requestTimeoutSeconds").Return(int64(0), false).Maybe()
 }
 
 func TestOnInit_CreatesQueueAndSchedulesScan(t *testing.T) {
@@ -373,4 +377,25 @@ func TestOnCallback_IgnoresOtherSchedules(t *testing.T) {
 
 	require.NoError(t, err)
 	host.SubsonicAPIMock.AssertNotCalled(t, "Call", mock.Anything)
+}
+
+func TestRequestTimeoutMs(t *testing.T) {
+	cases := []struct {
+		name  string
+		value int64
+		set   bool
+		want  int32
+	}{
+		{"unset uses default", 0, false, defaultRequestTimeoutSeconds * 1000},
+		{"configured value", 45, true, 45_000},
+		{"non-positive uses default", -5, true, defaultRequestTimeoutSeconds * 1000},
+		{"capped at 600s", 5000, true, 600_000},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			host.ConfigMock.ExpectedCalls, host.ConfigMock.Calls = nil, nil
+			host.ConfigMock.On("GetInt", "requestTimeoutSeconds").Return(tc.value, tc.set).Once()
+			require.Equal(t, tc.want, requestTimeoutMs())
+		})
+	}
 }
