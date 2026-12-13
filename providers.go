@@ -151,7 +151,12 @@ func filterToVocabulary(tagsByTrack map[string][]string) map[string][]string {
 	return filtered
 }
 
-const httpTimeoutMs = 30000
+// httpTimeoutMs bounds a single classification request. A full batch (default
+// 50 tracks) means a long prompt and a long JSON reply, and models with
+// thinking on by default (e.g. recent Gemini Flash) can take well over 30s
+// for that - a timeout here fails the whole batch and burns a 60s-backoff
+// retry, so this is deliberately generous.
+const httpTimeoutMs = 120_000
 
 // --- Anthropic ---
 
