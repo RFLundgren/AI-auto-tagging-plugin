@@ -62,14 +62,14 @@ type classifier interface {
 	Classify(tracks []trackInfo, categories []string) (map[string][]string, error)
 }
 
-func newClassifier(providerName, apiKey, model string) (classifier, error) {
+func newClassifier(providerName, apiKey, model string, timeoutMs int32) (classifier, error) {
 	switch providerName {
 	case "anthropic":
-		return &anthropicAdapter{apiKey: apiKey, model: model}, nil
+		return &anthropicAdapter{apiKey: apiKey, model: model, timeoutMs: timeoutMs}, nil
 	case "openai":
-		return &openAIAdapter{apiKey: apiKey, model: model}, nil
+		return &openAIAdapter{apiKey: apiKey, model: model, timeoutMs: timeoutMs}, nil
 	case "gemini":
-		return &geminiAdapter{apiKey: apiKey, model: model}, nil
+		return &geminiAdapter{apiKey: apiKey, model: model, timeoutMs: timeoutMs}, nil
 	default:
 		return nil, fmt.Errorf("unknown provider %q (expected anthropic, openai, or gemini)", providerName)
 	}
@@ -151,12 +151,13 @@ func filterToVocabulary(tagsByTrack map[string][]string) map[string][]string {
 	return filtered
 }
 
-// httpTimeoutMs bounds a single classification request. A full batch (default
-// 50 tracks) means a long prompt and a long JSON reply, and models with
-// thinking on by default (e.g. recent Gemini Flash) can take well over 30s
-// for that - a timeout here fails the whole batch and burns a 60s-backoff
-// retry, so this is deliberately generous.
-const httpTimeoutMs = 120_000
+// defaultRequestTimeoutSeconds bounds a single classification request unless
+// the requestTimeoutSeconds setting overrides it. A full batch (default 50
+// tracks) means a long prompt and a long JSON reply, and models with thinking
+// on by default (e.g. recent Gemini Flash) can take well over 30s for that - a
+// timeout fails the whole batch and burns a 60s-backoff retry, so the default
+// is deliberately generous.
+const defaultRequestTimeoutSeconds = 120
 
 // --- Anthropic ---
 
@@ -164,8 +165,9 @@ const anthropicAPIURL = "https://api.anthropic.com/v1/messages"
 const anthropicVersion = "2023-06-01"
 
 type anthropicAdapter struct {
-	apiKey string
-	model  string
+	apiKey    string
+	model     string
+	timeoutMs int32
 }
 
 type anthropicRequest struct {
@@ -205,7 +207,7 @@ func (a *anthropicAdapter) Classify(tracks []trackInfo, categories []string) (ma
 			"content-type":      "application/json",
 		},
 		Body:      reqBody,
-		TimeoutMs: httpTimeoutMs,
+		TimeoutMs: a.timeoutMs,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("anthropic HTTP error: %w", err)
@@ -229,8 +231,9 @@ func (a *anthropicAdapter) Classify(tracks []trackInfo, categories []string) (ma
 const openAIAPIURL = "https://api.openai.com/v1/chat/completions"
 
 type openAIAdapter struct {
-	apiKey string
-	model  string
+	apiKey    string
+	model     string
+	timeoutMs int32
 }
 
 type openAIRequest struct {
@@ -268,7 +271,7 @@ func (a *openAIAdapter) Classify(tracks []trackInfo, categories []string) (map[s
 			"Content-Type":  "application/json",
 		},
 		Body:      reqBody,
-		TimeoutMs: httpTimeoutMs,
+		TimeoutMs: a.timeoutMs,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("openai HTTP error: %w", err)
@@ -292,8 +295,9 @@ func (a *openAIAdapter) Classify(tracks []trackInfo, categories []string) (map[s
 const geminiAPIBaseURL = "https://generativelanguage.googleapis.com/v1beta/models"
 
 type geminiAdapter struct {
-	apiKey string
-	model  string
+	apiKey    string
+	model     string
+	timeoutMs int32
 }
 
 type geminiContent struct {
@@ -327,7 +331,7 @@ func (a *geminiAdapter) Classify(tracks []trackInfo, categories []string) (map[s
 		URL:       fmt.Sprintf("%s/%s:generateContent?key=%s", geminiAPIBaseURL, a.model, a.apiKey),
 		Headers:   map[string]string{"Content-Type": "application/json"},
 		Body:      reqBody,
-		TimeoutMs: httpTimeoutMs,
+		TimeoutMs: a.timeoutMs,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("gemini HTTP error: %w", err)
