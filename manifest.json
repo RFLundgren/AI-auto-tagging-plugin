@@ -1,7 +1,7 @@
 {
   "name": "AI Auto-Tagging",
   "author": "RFLundgren",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "Auto-classifies tracks (genre, mood, language, etc.) using an AI provider so the library becomes filterable by AI-suggested tags",
   "website": "https://github.com/RFLundgren/AI-Auto-Tagging-Plugin",
   "actions": [
@@ -9,6 +9,11 @@
       "name": "testModel",
       "label": "Test Model",
       "description": "Sends one small test request to the configured provider/model/API key, without touching your library or writing any tags - use this to confirm your settings work before running a real scan."
+    },
+    {
+      "name": "classifyNow",
+      "label": "Classify Now",
+      "description": "Starts a library scan now (same as the scheduled run): finds tracks with no AI tags and queues them for classification, up to Max Tracks Per Run. Runs in the background - check server logs for progress."
     },
     {
       "name": "removeAllAiTags",
@@ -35,7 +40,8 @@
       "reason": "Track a high-water mark so scheduled runs only scan tracks not yet covered"
     },
     "taskqueue": {
-      "reason": "Batch-process track classification in the background, with retries and a concurrency cap - also used for the bulk Remove All AI Tags / Force Retag All actions"
+      "reason": "Batch-process track classification in the background, with retries and a concurrency cap - also used for the bulk Remove All AI Tags / Force Retag All actions",
+      "maxConcurrency": 10
     },
     "http": {
       "reason": "Call the configured AI provider's classification API",
